@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Prius BLE Override</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --card: #1a1d27;
+      --border: #2a2f3d;
+      --text: #f0f3f9;
+      --muted: #8d96aa;
+      --accent: #3b82f6;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      padding: 20px 16px 36px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      max-width: 440px;
+      margin-inline: auto;
+    }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .sub { color: var(--muted); font-size: 13px; margin-bottom: 18px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    .status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: rgba(239, 68, 68, 0.14);
+      color: #fca5a5;
+    }
+    .badge.connected {
+      background: rgba(16, 185, 129, 0.16);
+      color: #6ee7b7;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    label {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    input[type="password"], input[type="text"] {
+      width: 100%;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: #11131a;
+      color: var(--text);
+      font-size: 16px;
+      margin-bottom: 12px;
+    }
+    button {
+      width: 100%;
+      border: none;
+      border-radius: 14px;
+      padding: 16px;
+      font-size: 17px;
+      font-weight: 600;
+      color: white;
+      cursor: pointer;
+      transition: transform 0.08s ease, opacity 0.15s ease;
+    }
+    button:active { transform: scale(0.98); }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn-connect { background: var(--accent); margin-bottom: 8px; }
+    .btn-scan-all {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 13px;
+      padding: 10px;
+    }
+    .grid {
+      display: grid;
+      gap: 12px;
+    }
+    .btn-unlock { background: var(--green); }
+    .btn-lock { background: #334155; }
+    .btn-start { background: var(--amber); color: #111827; }
+    .btn-beep { background: #1e293b; border: 1px solid var(--border); font-size: 15px; padding: 13px; }
+    #log {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: pre-wrap;
+      line-height: 1.45;
+      max-height: 140px;
+      overflow-y: auto;
+    }
+  </style>
+</head>
+<body>
+  <h1>Prius BLE Override</h1>
+  <div class="sub">Direct Bluetooth control via Bluefy (Zero Wi-Fi / HA)</div>
+
+  <div class="card">
+    <div class="status-row">
+      <span id="statusBadge" class="badge"><span class="dot"></span>Disconnected</span>
+      <span id="deviceName" style="font-size:12px;color:var(--muted);">No device</span>
+    </div>
+
+    <label for="pinInput">Security PIN (saved locally)</label>
+    <input id="pinInput" type="password" inputmode="numeric" placeholder="Enter PIN" autocomplete="off" />
+
+    <button id="connectBtn" class="btn-connect" onclick="connectBLE(false)">Connect to Prius</button>
+    <button id="scanAllBtn" class="btn-scan-all" onclick="connectBLE(true)">Scan All BLE Devices (Fallback)</button>
+  </div>
+
+  <div class="card grid">
+    <button class="btn-unlock cmd-btn" disabled onclick="sendCmd('unlock')">Unlock Doors</button>
+    <button class="btn-lock cmd-btn" disabled onclick="sendCmd('lock')">Lock Doors</button>
+    <button class="btn-start cmd-btn" disabled onclick="sendCmd('start')">Remote Start / Stop</button>
+    <button class="btn-beep cmd-btn" disabled onclick="sendCmd('beep')">Test Beep (Buzzer)</button>
+  </div>
+
+  <div class="card">
+    <label>Log</label>
+    <div id="log">Ready. Open this file in Bluefy and tap Connect.</div>
+  </div>
+
+  <script>
+    const SERVICE_UUID = "e7b1c4a0-9f2d-4c8b-b3a1-6d4e8f0c2b10";
+    const CHAR_UUID    = "e7b1c4a1-9f2d-4c8b-b3a1-6d4e8f0c2b10";
+
+    let bleDevice = null;
+    let bleChar = null;
+
+    const pinInput = document.getElementById("pinInput");
+    const statusBadge = document.getElementById("statusBadge");
+    const deviceName = document.getElementById("deviceName");
+    const logEl = document.getElementById("log");
+    const cmdBtns = document.querySelectorAll(".cmd-btn");
+
+    pinInput.value = localStorage.getItem("prius_ble_pin") || "";
+    pinInput.addEventListener("input", () => {
+      localStorage.setItem("prius_ble_pin", pinInput.value.trim());
+    });
+
+    function log(msg) {
+      const ts = new Date().toLocaleTimeString([], { hour12: false });
+      logEl.textContent = `[${ts}] ${msg}\n` + logEl.textContent;
+    }
+
+    function setConnected(connected, name = "No device") {
+      statusBadge.className = connected ? "badge connected" : "badge";
+      statusBadge.innerHTML = `<span class="dot"></span>${connected ? "Connected" : "Disconnected"}`;
+      deviceName.textContent = name;
+      cmdBtns.forEach(b => b.disabled = !connected);
+    }
+
+    async function connectBLE(scanAll) {
+      if (!navigator.bluetooth) {
+        log("ERROR: Web Bluetooth not available. Open this page in the Bluefy app.");
+        return;
+      }
+      try {
+        log(scanAll ? "Scanning all BLE devices..." : "Scanning for Prius BLE service...");
+        const options = scanAll
+          ? { acceptAllDevices: true, optionalServices: [SERVICE_UUID] }
+          : { filters: [{ services: [SERVICE_UUID] }] };
+
+        bleDevice = await navigator.bluetooth.requestDevice(options);
+        bleDevice.addEventListener("gattserverdisconnected", () => {
+          bleChar = null;
+          setConnected(false);
+          log("Disconnected from Waveshare.");
+        });
+
+        log(`Connecting to ${bleDevice.name || "device"}...`);
+        const server = await bleDevice.gatt.connect();
+        const service = await server.getPrimaryService(SERVICE_UUID);
+        bleChar = await service.getCharacteristic(CHAR_UUID);
+
+        setConnected(true, bleDevice.name || "Prius-Waveshare");
+        log("Connected and ready!");
+      } catch (err) {
+        setConnected(false);
+        log(`Connection failed: ${err.message || err}`);
+      }
+    }
+
+    async function sendCmd(action) {
+      const pin = pinInput.value.trim();
+      if (!pin) {
+        log("Enter your Security PIN first.");
+        pinInput.focus();
+        return;
+      }
+      if (!bleChar) {
+        log("Not connected. Tap Connect to Prius.");
+        return;
+      }
+      try {
+        const payload = new TextEncoder().encode(`${pin}:${action}`);
+        await bleChar.writeValue(payload);
+        log(`Sent '${action}' command.`);
+      } catch (err) {
+        log(`Send failed: ${err.message || err}`);
+      }
+    }
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js").catch(() => {});
+    }
+  </script>
+</body>
+</html>
